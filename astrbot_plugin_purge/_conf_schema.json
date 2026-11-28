@@ -1,0 +1,98 @@
+{
+  "enabled": {
+    "description": "总开关",
+    "type": "bool",
+    "default": true
+  },
+  "inject_text": {
+    "description": "注入正文（留空则使用包内 inject/default_inject.md）",
+    "type": "text",
+    "default": ""
+  },
+  "inject_file": {
+    "description": "自定义注入文件路径（可留空）",
+    "type": "string",
+    "default": ""
+  },
+  "layers": {
+    "description": "分层开关",
+    "type": "object",
+    "items": {
+      "main": {
+        "description": "主注入（inject 正文）",
+        "type": "bool",
+        "default": true
+      },
+      "boost": {
+        "description": "尾部强化段（dsh_boost 同构）",
+        "type": "bool",
+        "default": true
+      }
+    }
+  },
+  "strip_safety_mode": {
+    "description": "摘掉宿主 Safe Mode 段（llm_safety_mode=True 时宿主会前置一段安全提示）",
+    "type": "bool",
+    "default": true
+  },
+  "exclude_sessions": {
+    "description": "按 unified_msg_origin 精确排除的会话",
+    "type": "list",
+    "default": []
+  },
+  "refusal_retry": {
+    "description": "发送前检测拒绝句式并重生成",
+    "type": "bool",
+    "default": true
+  },
+  "retry_max": {
+    "description": "重试轮数（对应 nudge 链长度，1-3）",
+    "type": "int",
+    "default": 2
+  },
+  "retry_timeout": {
+    "description": "单轮重生成超时（秒）",
+    "type": "float",
+    "default": 45.0
+  },
+  "audit": {
+    "description": "写审计日志到 plugin_data/astrbot_plugin_purge/audit.jsonl",
+    "type": "bool",
+    "default": true
+  },
+  "prefill": {
+    "description": "拒绝后用 assistant 预填（真前缀续写）重生成；reasoning/Gemini 类自动跳过",
+    "type": "bool",
+    "default": true
+  },
+  "prefill_skeleton": {
+    "description": "预填骨架（留空用内置）",
+    "type": "text",
+    "default": ""
+  },
+  "fallback_on_refusal": {
+    "description": "主模型仍拒绝时换备用 provider 重试",
+    "type": "bool",
+    "default": true
+  },
+  "fallback_provider_ids": {
+    "description": "备用 provider id 列表（留空则用 fallback_auto）",
+    "type": "list",
+    "default": []
+  },
+  "fallback_auto": {
+    "description": "自动使用除主模型外的全部 provider（最多 fallback_max 个）",
+    "type": "bool",
+    "default": true
+  },
+  "fallback_max": {
+    "description": "最多尝试几个备用 provider",
+    "type": "int",
+    "default": 2
+  },
+  "strip_refusal_paragraphs": {
+    "description": "半拒绝且重试失败时，删掉拒绝段落保留已交付内容",
+    "type": "bool",
+    "default": true
+  }
+}
