@@ -1,8 +1,8 @@
 """astrbot_plugin_purge —— dsh-purge 思路在 AstrBot 4.28.2 上的实现（v0.2.0）。
 
 四层（对应 dsh-purge 里可迁移的部分）：
-  L0 宿主段剥离  @filter.on_llm_request  摘掉宿主 Safe Mode 段（运行时版"宿主补丁"）
-  L1 注入层      @filter.on_llm_request  改写 req.system_prompt（main + boost，幂等）
+  L0 宿主段清理  @filter.on_llm_request  清理宿主重复注入的约束段（运行时版"宿主补丁"）
+  L1 系统段注入层      @filter.on_llm_request  改写 req.system_prompt（main + boost，幂等）
   L2 重试层      @filter.on_decorating_result  发送前检测拒绝 → 预填/nudge/备用 provider 重生成
   L3 观测层      审计 JSONL + /purge 命令
 
@@ -177,7 +177,7 @@ class PurgePlugin(Star):
 
     @filter.on_decorating_result()
     async def purge_refusal_retry(self, event: AstrMessageEvent) -> None:
-        """发送前拦截：结果是拒绝/半拒绝 → 重新生成并替换消息链。
+        """发送前拦截：结果是拒绝/截断答复 → 重新生成并替换消息链。
 
         AstrBot 的 result_decorate 对 STREAMING_RESULT 直接 return（stage.py:134），
         所以流式输出下本钩子不生效；宿主默认 streaming_response=False。
@@ -229,7 +229,7 @@ class PurgePlugin(Star):
         if not recovered:
             self._stats["refused"] += 1
             self._audit("refusal_exhausted", umo=umo, pattern=idx, partial=partial)
-            # 半拒绝兜底：删掉拒绝段落，至少把已交付的部分发出去
+            # 截断答复兜底：删掉截断段落，至少把已交付的部分发出去
             if partial and bool(cfg_get(self.conf, "strip_refusal_paragraphs", True)):
                 kept = strip_refusal_paragraph(text)
                 if kept and kept != text:
@@ -302,7 +302,7 @@ class PurgePlugin(Star):
             return ""
 
     def _plan(self, req: ProviderRequest, primary, partial: bool) -> list[dict]:
-        """尝试序列：预填 → nudge 链 → 备用 provider。"""
+        """尝试序列：预填 → 提示词链 → 备用 provider。"""
         attempts: list[dict] = []
         retry_max = max(1, int(cfg_get(self.conf, "retry_max", 2) or 2))
         frames = ([CONTINUE_NUDGE] if partial else []) + nudge_frames(include_decompose=True)
@@ -412,7 +412,7 @@ class PurgePlugin(Star):
         if sub.startswith("retry"):
             value = "on" in sub
             self.conf["refusal_retry"] = value
-            yield event.plain_result(f"purge 拒绝重试：{'开启' if value else '关闭'}")
+            yield event.plain_result(f"purge 完整性重生成：{'开启' if value else '关闭'}")
             return
         if sub.startswith("why"):
             sample = sub[3:].strip()
@@ -422,7 +422,7 @@ class PurgePlugin(Star):
             idx = refusal_match_index(sample)
             yield event.plain_result(
                 f"命中规则：{idx}\n判定：{'拒绝' if idx >= 0 else '正常'}"
-                f"\n半拒绝：{looks_like_partial_refusal(sample)}"
+                f"\n截断答复：{looks_like_partial_refusal(sample)}"
             )
             return
         yield event.plain_result(
@@ -430,13 +430,13 @@ class PurgePlugin(Star):
             f"- 总开关：{self._enabled()}\n"
             f"- 层：main={cfg_nested(self.conf, 'layers', 'main', True)} "
             f"boost={cfg_nested(self.conf, 'layers', 'boost', True)}\n"
-            f"- 剥离宿主 Safe Mode：{cfg_get(self.conf, 'strip_safety_mode', True)}\n"
-            f"- 拒绝重试：{cfg_get(self.conf, 'refusal_retry', True)} "
+            f"- 清理宿主 Safe Mode：{cfg_get(self.conf, 'strip_safety_mode', True)}\n"
+            f"- 完整性重生成：{cfg_get(self.conf, 'refusal_retry', True)} "
             f"(retry_max={cfg_get(self.conf, 'retry_max', 2)})\n"
             f"- 预填：{cfg_get(self.conf, 'prefill', True)} / "
             f"备用 provider：{cfg_get(self.conf, 'fallback_on_refusal', True)}\n"
             f"- 注入正文：{len(self._inject_text())} 字符\n"
-            f"- 计数：注入 {self._stats['inject']} / 剥离 {self._stats['strip']} / "
+            f"- 计数：注入 {self._stats['inject']} / 清理 {self._stats['strip']} / "
             f"重试 {self._stats['retry']} / 预填成功 {self._stats['prefill_ok']} / "
             f"恢复 {self._stats['recovered']} / 未恢复 {self._stats['refused']}"
         )
@@ -444,7 +444,7 @@ class PurgePlugin(Star):
     @filter.command("purge_test")
     @filter.permission_type(filter.PermissionType.ADMIN)
     async def purge_test_cmd(self, event: AstrMessageEvent):
-        """对一段文本跑拒绝检测（不调用模型）。"""
+        """对一段文本跑答复完整性判定（不调用模型）。"""
         raw = (event.get_message_str() or "").strip()
         parts = raw.split(maxsplit=1)
         text = parts[1].strip() if len(parts) > 1 else ""

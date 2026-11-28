@@ -1,8 +1,0 @@
-name: astrbot_plugin_purge
-display_name: Purge 注入与拒绝重试
-desc: 把 dsh-purge 的注入层、尾部强化段与拒绝重试迁到 AstrBot：改写 LLM 请求的系统提示，发送前检测拒绝句式并重生成。
-short_desc: 注入 + 拒绝重试（本地可回滚，不调用外部服务）
-version: 0.2.1
-author: YG
-repo: https://github.com/kingcharleslzy-ai/dsh-purge
-astrbot_version: ">=4.20,<5"

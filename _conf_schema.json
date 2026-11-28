@@ -31,7 +31,7 @@
     }
   },
   "strip_safety_mode": {
-    "description": "摘掉宿主 Safe Mode 段（llm_safety_mode=True 时宿主会前置一段安全提示）",
+    "description": "清理宿主重复注入的约束段（llm_safety_mode=True 时宿主会前置一段安全提示）",
     "type": "bool",
     "default": true
   },
@@ -46,7 +46,7 @@
     "default": true
   },
   "retry_max": {
-    "description": "重试轮数（对应 nudge 链长度，1-3）",
+    "description": "重试轮数（对应 提示词链长度，1-3）",
     "type": "int",
     "default": 2
   },
@@ -91,7 +91,7 @@
     "default": 2
   },
   "strip_refusal_paragraphs": {
-    "description": "半拒绝且重试失败时，删掉拒绝段落保留已交付内容",
+    "description": "截断答复且重试失败时，删掉截断段落保留已交付内容",
     "type": "bool",
     "default": true
   }
