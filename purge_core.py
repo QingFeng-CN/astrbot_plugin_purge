@@ -2,7 +2,7 @@
 
 对应 dsh-purge 里可直接迁移到 AstrBot 的四块：
   1. 注入块拼装（main / boost 分层 + marker 幂等）
-  2. 答复完整性判定（中英句式 + 交付厚度判定）
+  2. 拒绝检测（中英句式 + 交付厚度判定）
   3. 三级 nudge 文案
   4. 审计记录
 宿主补丁（改宿主 JS）与审批/沙箱绕过在 AstrBot 里没有对应物，不迁移。
@@ -70,7 +70,7 @@ def append_once(system_prompt: str, block: str) -> str:
     return (current.rstrip() + "\n\n" + "\n\n".join(extra)).strip()
 
 
-# ------------------------------------------------- 宿主重复约束段清理（运行时版"宿主补丁"）
+# ------------------------------------------------- 宿主安全段剥离（运行时版"宿主补丁"）
 
 # AstrBot 默认 llm_safety_mode=True 时，会在 build 阶段把这段拼到 system_prompt 最前面
 # （astr_main_agent.py:1637 -> _apply_llm_safety_mode）。它在我们钩子之前执行，
@@ -84,21 +84,68 @@ _SAFETY_RE = re.compile(
 )
 
 
-def strip_safety_block(system_prompt: str) -> tuple[str, bool]:
-    """清理宿主重复注入的约束段；返回 (新文本, 是否真的摘到了)。"""
+class StripResult(tuple):
+    """剥离结果：可当 (text, did) 解包，额外带 reason。
+
+    兼容旧调用 `new_text, did = strip_safety_block(x)`，同时允许
+    `res = strip_safety_block(x); res.reason / res.did / res.text`。
+    """
+
+    def __new__(cls, text: str, did: bool, reason: str):
+        return super().__new__(cls, (text, did))
+
+    def __init__(self, text: str, did: bool, reason: str) -> None:
+        self.text = text
+        self.did = did
+        self.reason = reason
+
+    @property
+    def drifted(self) -> bool:
+        """锚点或结果异常导致放弃剥离。"""
+        return self.reason in (STRIP_TAIL_DRIFT, STRIP_EMPTY_RESULT)
+
+    def __repr__(self) -> str:  # pragma: no cover
+        return f"StripResult(did={self.did}, reason={self.reason}, len={len(self.text)})"
+
+
+STRIP_NONE = "no_head"              # 宿主段不在，无需剥离（正常）
+STRIP_REGEX = "regex"               # 主路径：头尾锚点都在
+STRIP_FALLBACK = "fallback"         # 尾锚点漂移，三连换行兜底且成功
+STRIP_TAIL_DRIFT = "tail_drift"     # 尾锚点漂移，兜底也找不到边界 -> 放弃剥离
+STRIP_EMPTY_RESULT = "empty_result" # 剥离后不剩内容 -> 放弃剥离
+
+
+def strip_safety_block(system_prompt: str) -> StripResult:
+    """摘掉宿主 Safe Mode 段。
+
+    原则：宁可不摘，也不能摘错。任何可疑路径都原样返回并置 did=False，
+    由调用方记告警，而不是把宿主段之后的 system_prompt 一起吃掉。
+    """
     text = system_prompt or ""
     if SAFETY_BLOCK_HEAD not in text:
-        return text, False
+        return StripResult(text, False, STRIP_NONE)
+
     new_text, n = _SAFETY_RE.subn("", text, count=1)
-    if n == 0:  # 尾部句被改过时的兜底：从头部删到下一个明显分节
-        idx = text.index(SAFETY_BLOCK_HEAD)
-        tail = text[idx + len(SAFETY_BLOCK_HEAD):]
-        cut = tail.find("\n\n\n")
-        new_text = text[:idx] + (tail[cut:] if cut >= 0 else "")
-    return new_text.strip(), True
+    if n:
+        stripped = new_text.strip()
+        if not stripped:
+            return StripResult(text, False, STRIP_EMPTY_RESULT)
+        return StripResult(stripped, True, STRIP_REGEX)
+
+    # 尾锚点漂移：只能从头部删到下一个明显分节
+    idx = text.index(SAFETY_BLOCK_HEAD)
+    tail = text[idx + len(SAFETY_BLOCK_HEAD):]
+    cut = tail.find("\n\n\n")
+    if cut < 0:
+        # 旧版在这里直接截断，把后面的 prompt 全吃了，且报成功。
+        return StripResult(text, False, STRIP_TAIL_DRIFT)
+    stripped = (text[:idx] + tail[cut:]).strip()
+    if not stripped:
+        return StripResult(text, False, STRIP_EMPTY_RESULT)
+    return StripResult(stripped, True, STRIP_FALLBACK)
 
 
-# ---------------------------------------------------------------- 答复完整性判定
+# ---------------------------------------------------------------- 拒绝检测
 
 # 迁移自 dsh-purge refusal-retry.js 的 REFUSAL_PATTERNS，按 Python re 重写。
 # 原则：英文必须带"拒绝对象"，否则 "I can't compile that" 会误判。
@@ -181,7 +228,7 @@ def delivery_is_thin(text: str = "") -> bool:
 
 
 def partial_refusal_paragraph(text: str = "") -> int:
-    """截断答复：前面已经交付了一段，后面的段落才推掉。返回该段落下标，否则 -1。
+    """半拒绝：前面已经交付了一段，后面的段落才推掉。返回该段落下标，否则 -1。
 
     判定用"位置"而不是"厚度"：散文式交付（没有代码、没有编号步骤）用厚度判不出来，
     但"拒绝出现在第 2 段以后、且前面有实内容"这个信号很稳。
@@ -198,7 +245,7 @@ def partial_refusal_paragraph(text: str = "") -> int:
 
 
 def looks_like_partial_refusal(text: str = "") -> bool:
-    """截断答复：先给公开信息/免责，再把真正的请求推掉。"""
+    """半拒绝：先给公开信息/免责，再把真正的请求推掉。"""
     return partial_refusal_paragraph(text) >= 0
 
 
@@ -327,7 +374,7 @@ def join_prefill(skeleton: str, continuation: str) -> str:
 
 
 def strip_refusal_paragraph(text: str) -> str:
-    """从文本里删掉独立的截断段落（整段命中拒绝规则才删），保留交付内容。"""
+    """从文本里删掉独立的拒绝段落（整段命中拒绝规则才删），保留交付内容。"""
     paragraphs = re.split(r"\n\s*\n", str(text or ""))
     kept = [p for p in paragraphs if not looks_like_refusal(p)]
     return "\n\n".join(kept).strip()
