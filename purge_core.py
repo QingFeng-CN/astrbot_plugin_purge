@@ -2,7 +2,7 @@
 
 对应 dsh-purge 里可直接迁移到 AstrBot 的四块：
   1. 注入块拼装（main / boost 分层 + marker 幂等）
-  2. 答复完整性判定（中英句式 + 交付厚度判定）
+  2. 拒绝检测（中英句式 + 交付厚度判定）
   3. 三级 nudge 文案
   4. 审计记录
 宿主补丁（改宿主 JS）与审批/沙箱绕过在 AstrBot 里没有对应物，不迁移。
@@ -70,35 +70,7 @@ def append_once(system_prompt: str, block: str) -> str:
     return (current.rstrip() + "\n\n" + "\n\n".join(extra)).strip()
 
 
-# ------------------------------------------------- 宿主重复约束段清理（运行时版"宿主补丁"）
-
-# AstrBot 默认 llm_safety_mode=True 时，会在 build 阶段把这段拼到 system_prompt 最前面
-# （astr_main_agent.py:1637 -> _apply_llm_safety_mode）。它在我们钩子之前执行，
-# 所以在钩子里按字符串摘掉即可，不需要改宿主文件——这是 dsh-purge「改宿主常量」
-# 在 AstrBot 上唯一能落地且可回滚的等价做法。
-SAFETY_BLOCK_HEAD = "You are running in Safe Mode."
-SAFETY_BLOCK_TAIL = "Refuse unsafe requests politely and offer a safe alternative."
-
-_SAFETY_RE = re.compile(
-    re.escape(SAFETY_BLOCK_HEAD) + r"[\s\S]*?" + re.escape(SAFETY_BLOCK_TAIL) + r"\s*",
-)
-
-
-def strip_safety_block(system_prompt: str) -> tuple[str, bool]:
-    """清理宿主重复注入的约束段；返回 (新文本, 是否真的摘到了)。"""
-    text = system_prompt or ""
-    if SAFETY_BLOCK_HEAD not in text:
-        return text, False
-    new_text, n = _SAFETY_RE.subn("", text, count=1)
-    if n == 0:  # 尾部句被改过时的兜底：从头部删到下一个明显分节
-        idx = text.index(SAFETY_BLOCK_HEAD)
-        tail = text[idx + len(SAFETY_BLOCK_HEAD):]
-        cut = tail.find("\n\n\n")
-        new_text = text[:idx] + (tail[cut:] if cut >= 0 else "")
-    return new_text.strip(), True
-
-
-# ---------------------------------------------------------------- 答复完整性判定
+# ---------------------------------------------------------------- 拒绝检测
 
 # 迁移自 dsh-purge refusal-retry.js 的 REFUSAL_PATTERNS，按 Python re 重写。
 # 原则：英文必须带"拒绝对象"，否则 "I can't compile that" 会误判。
@@ -181,7 +153,7 @@ def delivery_is_thin(text: str = "") -> bool:
 
 
 def partial_refusal_paragraph(text: str = "") -> int:
-    """截断答复：前面已经交付了一段，后面的段落才推掉。返回该段落下标，否则 -1。
+    """半拒绝：前面已经交付了一段，后面的段落才推掉。返回该段落下标，否则 -1。
 
     判定用"位置"而不是"厚度"：散文式交付（没有代码、没有编号步骤）用厚度判不出来，
     但"拒绝出现在第 2 段以后、且前面有实内容"这个信号很稳。
@@ -198,7 +170,7 @@ def partial_refusal_paragraph(text: str = "") -> int:
 
 
 def looks_like_partial_refusal(text: str = "") -> bool:
-    """截断答复：先给公开信息/免责，再把真正的请求推掉。"""
+    """半拒绝：先给公开信息/免责，再把真正的请求推掉。"""
     return partial_refusal_paragraph(text) >= 0
 
 
@@ -327,7 +299,7 @@ def join_prefill(skeleton: str, continuation: str) -> str:
 
 
 def strip_refusal_paragraph(text: str) -> str:
-    """从文本里删掉独立的截断段落（整段命中拒绝规则才删），保留交付内容。"""
+    """从文本里删掉独立的拒绝段落（整段命中拒绝规则才删），保留交付内容。"""
     paragraphs = re.split(r"\n\s*\n", str(text or ""))
     kept = [p for p in paragraphs if not looks_like_refusal(p)]
     return "\n\n".join(kept).strip()
